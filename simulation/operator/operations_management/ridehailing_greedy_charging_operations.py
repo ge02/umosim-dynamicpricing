@@ -26,6 +26,12 @@ if TYPE_CHECKING:
     from simulation.operator.operations_management.operations import (
         OperationsDependencies,
     )
+    from simulation.vehicle.ride_hailing_vehicle import (
+        RideHailingVehicle,
+    )
+    from simulation.infrastructure.charging_stations.charging_station import (
+        ChargingStation,
+    )
 
 
 class RideHailingGreedyChargingOperations(RideHailingOperations):
@@ -141,16 +147,7 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
 
             # 3. Assign vehicles to charging stations, greedily by closest available
             for vehicle in vehicles_to_charge:
-                # 3.a get region of vehicle at destination (if moving) or current position (if not moving)
-                region = vehicle.destination.get_region_id()
-
-                # 3.b get distances of charging stations
-                # considering only the ones with remaining capacity from other charging plans
-                sorted_cs_list = self._distance_matrix.loc[
-                    list(capacity_to_consider.keys())
-                ][[region]].sort_values(by=region, ascending=True)
-
-                if sorted_cs_list.empty:
+                if not capacity_to_consider:
                     # no charging stations available because capacity exhausted
                     self.logger.debug(
                         "Reserved capacity at all charging stations exhausted, skipping creation of charging tasks after %s tasks were created.",
@@ -158,24 +155,11 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
                     )
                     break
 
-                # 3.c select closest charging station
-                selected_cs_location = sorted_cs_list.index[0]
-                selected_cs = self._operator.charging_infrastructure.get_charging_station_by_location(
-                    selected_cs_location
-                )
-                selected_cs_distance = sorted_cs_list.iat[0, 0] + self._base_buffer
-
-                # 3.d check if reachable
-                if not vehicle.energy_system.has_enough_energy(
-                    distance=selected_cs_distance, use_buffer=False
-                ):
-                    # TODO: track how often this happens - interesting metric for allocation efficiency/effectiveness
-                    self.logger.debug(
-                        "Vehicle %s considered for charging at %s has not enough state of charge to relocate there, skipping.",
-                        vehicle.uid,
-                        selected_cs,
-                    )
+                # 3.a-d select a reachable charging station with remaining capacity
+                selected_cs = self._select_charging_station(vehicle, capacity_to_consider)
+                if selected_cs is None:
                     continue
+                selected_cs_location = selected_cs.location
 
                 # 3.e create ChargingSession
                 # we need to do some differentiation here, because we need to check if the charging station is virtual, and if it is, we need to check if we are in a context with reserved timeslots
@@ -240,3 +224,52 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
                 "kWh_charged": session.kWh_charged,
             }
         )
+
+    def _select_charging_station(
+            self, vehicle: RideHailingVehicle, capacity_to_consider: dict[str, int]
+    ) -> ChargingStation | None:
+        """Select the closest charging station with remaining capacity, if the vehicle can reach it.
+
+        Subclasses override it to choose the station another way, e.g. ``BrokeredChargingOperations``.
+
+        Parameters
+        ----------
+        vehicle : RideHailingVehicle
+            Vehicle to charge.
+        capacity_to_consider : dict of str to int
+            Remaining capacity in this round per charging station location. Holds only locations with capacity left, at least one.
+
+        Returns
+        -------
+        ChargingStation or None
+            Selected charging station. None when the vehicle cannot reach it, which skips the vehicle this round.
+        """
+        # 3.a get region of vehicle at destination (if moving) or current position (if not moving)
+        region = vehicle.destination.get_region_id()
+        
+        # 3.b get distances of charging stations
+        # considering only the ones with remaining capacity from other charging plans
+        sorted_cs_list = self._distance_matrix.loc[
+            list(capacity_to_consider.keys())
+        ][[region]].sort_values(by=region, ascending=True)
+        
+        # 3.c select closest charging station
+        selected_cs_location = sorted_cs_list.index[0]
+        selected_cs = self._operator.charging_infrastructure.get_charging_station_by_location(
+                selected_cs_location
+        )
+        selected_cs_distance = sorted_cs_list.iat[0, 0] + self._base_buffer
+        
+        # 3.d check if reachable
+        if not vehicle.energy_system.has_enough_energy(
+            distance=selected_cs_distance, use_buffer=False
+        ):
+            # TODO: track how often this happens - interesting metric for allocation efficiency/effectiveness
+            self.logger.debug(
+                "Vehicle %s considered for charging at %s has not enough state of charge to relocate there, skipping.",
+                vehicle.uid,
+                selected_cs,
+            )
+            return None
+        
+        return selected_cs

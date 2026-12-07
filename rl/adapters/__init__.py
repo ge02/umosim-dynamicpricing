@@ -5,5 +5,10 @@ Call the DecisionBroker's ``decide`` method where the simulation component needs
 """
 
 from rl.adapters.admission import BrokeredAdmissionSearchEngine, Search
+from rl.adapters.charging import(
+    BrokeredChargingOperations,
+    ChargingChoice,
+    StationOption,
+)
 
-__all__ = ["BrokeredAdmissionSearchEngine", "Search"]
+__all__ = ["BrokeredAdmissionSearchEngine", "BrokeredChargingOperations", "ChargingChoice", "Search", "StationOption"]
