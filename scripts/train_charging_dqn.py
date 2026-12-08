@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from gymnasium.wrappers import TransformReward
 from stable_baselines3 import DQN
+from stable_baselines3.common.callbacks import CheckpointCallback
 
 from rl.env import UmosimEnv
 from rl.problems import ChargingProblem
@@ -77,7 +78,16 @@ def train(args: argparse.Namespace) -> DQN:
             seed=args.seed,
             verbose=1,
         )
-        model.learn(total_timesteps=args.timesteps, log_interval=10)
+        checkpoints = None
+        if args.checkpoint_every:
+            checkpoints = CheckpointCallback(
+                save_freq=args.checkpoint_every,
+                save_path=str(args.model.parent / "checkpoints"),
+                name_prefix=args.model.stem,
+            )
+        model.learn(
+            total_timesteps=args.timesteps, log_interval=10, callback=checkpoints
+        )
     args.model.parent.mkdir(parents=True, exist_ok=True)
     model.save(args.model)
     print(f"Saved the model to {args.model}")
@@ -124,6 +134,12 @@ def main() -> None:
         type=Path,
         default=DEFAULT_MODEL,
         help=f"where the model is saved or loaded (default: {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=0,
+        help="save the model every N decisions to checkpoints/ next to --model, 0 for never (default: 0)",
     )
     parser.add_argument(
         "--eval-only",
