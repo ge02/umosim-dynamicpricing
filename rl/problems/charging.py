@@ -4,6 +4,9 @@
 - Action: the index of a station in ``charging_infrastructure.charging_stations``.
 - Reward: ``Profit``, the profit of the period, or ``Downtime``, the minutes the choice takes the vehicle out of service.
 
+Train + evaluate:
+uv run python scripts/train_charging_dqn.py data/projects/rhtest_rl_v1 --reward profit --gamma 0.95 --model data/learning/charging_dqn_profit.zip
+
 Which vehicles charge stays with the heuristic of ``BrokeredChargingOperations``.
 An action at a full or unreachable station falls back to the nearest valid one.
 """
@@ -93,12 +96,18 @@ class Reward(Protocol):
 
     def of(self, settlement: SettlementPeriod, assignment: Assignment) -> float:
         """Return the reward for the closed period and the assignment the step answered."""
-        ...
+        pass
 
 
 @dataclass(frozen=True, slots=True)
 class Profit:
-    """Reward paying each step the profit of its settlement period."""
+    """Reward paying each step the profit of its settlement period. Revenue - costs."""
+
+    fallback_penalty_min: float = 100.0 # in case there is no valid station, nearest valid on is chosen, essentially greedy, so penalize high
+
+    def of(self, settlement: SettlementPeriod, assignment: Assignment) -> float:
+        """Return the profit of the settlement, the assignment unused."""
+        return settlement.profit
 
 @dataclass(frozen=True, slots=True)
 class Downtime:
@@ -146,7 +155,7 @@ class ChargingProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         Reward of each step, ``Profit`` of its period or ``Downtime`` of its choice.
     """
 
-    def __init__(self, n_stations: int, reward: Reward = Downtime()) -> None:
+    def __init__(self, n_stations: int, reward: Reward = Profit()) -> None:
         if n_stations < 1:
             msg = f"Expected at least one charging station, got {n_stations}."
             raise ValueError(msg)
