@@ -1,6 +1,3 @@
-### This workflow is used to test the templates as an integration test
-### The results are stored in a JSON file on the self-hosted runner and can be accessed via SSH
-
 name: CI Pipeline
 on:
   # run when pushing to develop
@@ -14,14 +11,15 @@ permissions:
   # added using https://github.com/step-security/secure-workflows
   contents: read
 
-# Cancel a in-progress run when a newer commit is pushed to the same PR or branch.
+# Cancel an in-progress run when a newer commit is pushed to the same PR. Every push to develop
+# keeps its own run, so each merge shows its own result.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
   pyrefly:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     name: Pyrefly static type checking
 
     steps:
@@ -42,7 +40,7 @@ jobs:
         nox -rs pyrefly
 
   docs:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     name: Sphinx documentation
     steps:
       - name: Install the latest version of uv
@@ -61,9 +59,91 @@ jobs:
         run: |
           nox -rs docs
 
+  interrogate:
+    runs-on: ubuntu-latest
+    name: Docstring coverage
+    permissions:
+      contents: read
+      # PRs get a comment with the coverage change
+      pull-requests: write
+    steps:
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # The target branch, to compare the coverage against
+      - name: Checkout target branch
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Install Nox
+        run: |
+          uv tool install nox
+
+      # Fails below `fail-under` in pyproject.toml, and writes docs/_static/interrogate_badge.svg.
+      # The badge is not committed: the Read the Docs build publishes its own for the README.
+      - name: Check docstring coverage
+        run: |
+          nox -rs interrogate
+
+      - name: Read new coverage
+        id: after
+        if: ${{ !cancelled() }}
+        run: |
+          echo "coverage=$(sed -n 's/.*<title>interrogate: \([0-9.]*\)%.*/\1/p' docs/_static/interrogate_badge.svg | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      # Same nox environment, run on the target branch with that branch's interrogate config
+      - name: Read target branch coverage
+        id: before
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          nox -rs interrogate -- --config base/pyproject.toml --fail-under 0 --generate-badge base_badge.svg base/simulation
+          echo "coverage=$(sed -n 's/.*<title>interrogate: \([0-9.]*\)%.*/\1/p' base_badge.svg | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Comment coverage change on pull request
+        # PRs from forks get a read-only token, their report stays in the job summary only
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/github-script@v9
+        env:
+          COVERAGE_BEFORE: ${{ steps.before.outputs.coverage }}
+          COVERAGE_AFTER: ${{ steps.after.outputs.coverage }}
+        with:
+          script: |
+            const marker = "<!-- interrogate-report -->";
+            const before = process.env.COVERAGE_BEFORE;
+            const after = process.env.COVERAGE_AFTER;
+            const note = "The README badge updates with the docs build once this PR is merged into `develop`.";
+            const body = `${marker}\n**Docstring coverage:** ${before}% → ${after}%\n\n${note}\n`;
+            await core.summary.addRaw(body, true).write();
+            if (context.payload.pull_request.head.repo?.full_name !== context.repo.owner + "/" + context.repo.repo) {
+              return;
+            }
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const previous = comments.find(
+              (comment) => comment.user?.type === "Bot" && comment.body?.startsWith(marker),
+            );
+            if (previous) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
+
   fast-test:
-    runs-on: self-hosted
-    name: Fast Tests (unit + integration)
+    runs-on: ubuntu-latest
+    name: Fast Tests (unit + integration), Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The classifiers in pyproject.toml list the same versions (a version missing here goes untested)
+        python: &python-versions ["3.13", "3.14", "3.15"]
     steps:
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v7
@@ -80,12 +160,16 @@ jobs:
       - name: Run Fast Tests
         id: fast_test
         run: |
-          nox -rs pytest_fast
+          nox -rs pytest_fast-${{ matrix.python }}
 
   end-to-end-test:
-    runs-on: self-hosted
-    name: End-to-End Test
+    runs-on: ubuntu-latest
+    name: End-to-End Test, Python ${{ matrix.python }}
     needs: fast-test # Ensure fast tests pass before running end-to-end tests
+    strategy:
+      fail-fast: false
+      matrix:
+        python: *python-versions
     steps:
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v7
@@ -95,9 +179,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Copy local files to workspace
-        run: cp -r /home/ci/data/* $GITHUB_WORKSPACE/data
-
       - name: Install Nox
         run: |
           uv tool install nox
@@ -105,22 +186,86 @@ jobs:
       - name: Run End-to-End Tests
         id: end_to_end_test
         run: |
-          nox -rs pytest_e2e
+          nox -rs pytest_e2e-${{ matrix.python }}
 
-      - name: Copy simulation logs on failure
+      # Version and attempt number keep the artifact name unique (each version and each re-run upload into the same run)
+      - name: Upload simulation logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: end-to-end-logs-${{ matrix.python }}-attempt-${{ github.run_attempt }}
+          path: data/test_output/logs/
+
+      - name: Show the end of each simulation log on failure
         if: failure()
         run: |
-          # Get short commit SHA (first 7 characters)
-          SHORT_SHA=$(echo ${{ github.sha }} | cut -c1-7)
-          echo "End-to-End test failed. Copying simulation logs for debugging..."
-          mkdir -p /home/ci/test_runner_data/failed_logs_${{github.run_number}}_${SHORT_SHA}
-          cp -r data/test_output/logs/* /home/ci/test_runner_data/failed_logs_${{github.run_number}}_${SHORT_SHA}/
-          echo "Logs copied to /home/ci/test_runner_data/failed_logs_${{github.run_number}}_${SHORT_SHA}/"
-
-          # Output last few lines of each log file for quick inspection
           echo "=== Log file content samples ==="
           for logfile in data/test_output/logs/*; do
             echo "=== $logfile ==="
             tail -n 20 "$logfile"
             echo ""
           done
+
+  benchmark:
+    runs-on: ubuntu-latest
+    name: Benchmark
+    # Reports CPU time and peak memory against the target branch in the job summary and a PR comment (no comment on fork PRs)
+    # A regression never fails this job, only a benchmark that cannot run does.
+    needs: end-to-end-test
+    # Also runs when the tests failed, so the comment does not keep the numbers of an
+    # earlier push. Release PRs only bump the version, so both sides run the same code.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # the first parent of the PR merge commit is the tip of the target branch
+          fetch-depth: 2
+
+      - name: Install Nox
+        run: |
+          uv tool install nox
+
+      - name: Run benchmark
+        if: needs.end-to-end-test.result == 'success'
+        run: |
+          nox -rs benchmark -- --base HEAD^1 --report benchmark-report.md
+
+      - name: Add report to job summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -f benchmark-report.md ]; then
+            printf '## Benchmark\n\nNo comparison for this push, since the tests or the benchmark failed.\n' > benchmark-report.md
+          fi
+          cat benchmark-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on pull request
+        # PRs from forks get a read-only token, their report stays in the job summary only
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- benchmark-report -->";
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const report = fs.readFileSync("benchmark-report.md", "utf8");
+            const body = `${marker}\n${report}\n[Run log](${runUrl})\n`;
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const previous = comments.find(
+              (comment) => comment.user?.type === "Bot" && comment.body?.startsWith(marker),
+            );
+            if (previous) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }

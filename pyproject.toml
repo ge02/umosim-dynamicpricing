@@ -1,16 +1,17 @@
 [project]
 description     = "Urban Mobility Simulation"
+license         = "MIT"
 name            = "urban-mobility-simulation"
 readme          = "README.md"
-requires-python = ">=3.11, <3.14.0"
-version         = "0.3.0"
+requires-python = ">=3.13, <3.16.0"
+version         = "0.5.2"
 
 classifiers = [
   "Private :: Do Not Upload",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 
 
@@ -26,7 +27,6 @@ dependencies = [
   "prettytable>=3.18.0",
   "pyarrow>=25.0.0",
   "pydantic>=2.13.4",
-  "rtree>=1.4.1",
   "shapely>=2.1.2",
   "simpy>=4.1.2",
   "stable-baselines3>=2.9.0; sys_platform != 'darwin' or platform_machine != 'x86_64'", # torch has no Intel Mac build since 2.2.2
@@ -34,13 +34,10 @@ dependencies = [
 ]
 [dependency-groups]
 dev = [
-  { include-group = "benchmarks" },
   { include-group = "pre-commit" },
   { include-group = "testing" },
   { include-group = "typing" },
 ]
-
-benchmarks = ["pyperf>=2.10.0"]
 
 pre-commit = ["pre-commit>=4.6.1", "ruff>=0.16.2"]
 
@@ -57,6 +54,18 @@ typing = [
   "pandas-stubs>=3.0.5.260730",
   "types-shapely>=2.1.0.20260728",
   "types-geopandas>=1.1.4.20260807",
+  "types-geojson>=3.3.0.20261122",
+]
+
+docs = [
+  "autodoc-pydantic>=2.2.0",
+  "interrogate>=1.7.0",
+  "myst-parser>=5.1.0",
+  "pydata-sphinx-theme>=0.21.0",
+  "sphinx>=9.0.4",
+  "sphinx-argparse>=0.6.1",
+  "sphinx-copybutton>=0.5.2",
+  "sphinx-design>=0.7.0",
 ]
 
 docs = [
@@ -73,7 +82,6 @@ docs = [
 [project.optional-dependencies]
 ml = [
   "highspy>=1.15.1", #highspy is not explicitly imported anywhere, but used as a solver for pyomo
-  "torch>=2.13.0",
   "pyomo>=6.10.1",
 ]
 rl  = ["greenlet>=3.0", "gymnasium>=1.0"]
@@ -84,7 +92,7 @@ umosim = "scripts.umosim:main"
 
 [build-system]
 build-backend = "setuptools.build_meta"
-requires      = ["cython", "setuptools"]
+requires      = ["cython", "setuptools>=77"]
 
 
 [tool.setuptools]
@@ -137,7 +145,8 @@ select = [
   "TC",
 ]
 # Skip unused variable rules (`F841`).
-ignore = ["E721"]
+# UP040, UP046 and UP047 would move type aliases and generics to the 3.12 syntax, which can behave differently at runtime (off for now)
+ignore = ["E721", "UP040", "UP046", "UP047"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
@@ -145,7 +154,6 @@ convention = "numpy"
 [tool.ruff.lint.per-file-ignores]
 # These directories do not follow the same style as the rest of the codebase.
 "data/projects/*" = ["F401", "E402"]
-"learning/*"      = ["D"]
 "scripts/*"       = ["T201", "E402"]
 "tests/*"         = ["D", "SLF001", "T201"]
 "visualization/*" = ["D"]
@@ -159,13 +167,7 @@ min-severity     = "warn"
 project-includes = ["rl/", "simulation/"]
 # Exclude untyped modules from error reporting; remove entries as modules are typed
 project-excludes = [
-  "simulation/agent/action_space.py",
   "simulation/agent/agent.py",
-  "simulation/agent/deep_q_learning.py",
-  "simulation/agent/episodic_semi_gradient_n_step_sarsa.py",
-  "simulation/agent/episodic_semi_gradient_sarsa.py",
-  "simulation/agent/policy.py",
-  "simulation/agent/rl_agent.py",
   "simulation/operator/ride_hailing_fleet.py",
   "simulation/operator/mixed_shared_vehicle_fleet.py",
   "simulation/operator/operations_management/algorithms/charging_station_allocation.py",
@@ -188,9 +190,6 @@ project-excludes = [
   "simulation/vehicle/public_transit_vehicle.py",
   "simulation/vehicle/ride_hailing_vehicle.py",
   "simulation/vehicle/shared_vehicle.py",
-  "simulation/world/demand/demand_factory.py",
-  "simulation/world/markets/shared_charging_auction.py",
-  "simulation/world/world.py",
 ]
 
 [tool.pytest.ini_options]
@@ -212,3 +211,26 @@ python_files = ["*_test.py", "test_*.py"]
 python_functions = ["test_*"]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.interrogate]
+ignore-init-method = false
+ignore-init-module = true
+ignore-magic = false
+ignore-semiprivate = true
+ignore-private = true
+ignore-property-decorators = false
+ignore-module = false
+ignore-nested-functions = false
+ignore-nested-classes = false
+ignore-setters = false
+ignore-overloaded-functions = false
+fail-under = 81
+# possible values: sphinx (default), google
+style = "google"
+# possible values: 0 (minimal output), 1 (-v), 2 (-vv)
+verbose = 1
+quiet = false
+color = true
+# output file location, ignored by git: the Read the Docs build publishes the badge
+generate-badge = "docs/_static"
+badge-format = "svg"

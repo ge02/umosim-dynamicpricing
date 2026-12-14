@@ -34,16 +34,10 @@ class EnergySystem(SimulationBase, ABC):
         self._energy_consumption = vehicle_config.ENERGY_CONSUMPTION_PER_KM
         self._capacity = vehicle_config.ENERGY_CAPACITY
 
-        # self._current_energy = self._capacity * (
-        #     vehicle_config.INITIAL_CHARGE_RATIO or 1.0
-        # )
-        initial_ratio = vehicle_config.INITIAL_CHARGE_RATIO or 1.0
-        if vehicle_config.INITIAL_CHARGE_RATIO_RANGE is not None:
-            # one draw per vehicle from a shared stream, so equal seeds give equal fleets
-            initial_ratio = sim.random_manager.get_rng("INITIAL_CHARGE").uniform(
-                *vehicle_config.INITIAL_CHARGE_RATIO_RANGE
-            )
-        self._current_energy = self._capacity * initial_ratio
+        initial_charge_ratio = vehicle_config.INITIAL_CHARGE_RATIO
+        if initial_charge_ratio is None:
+            initial_charge_ratio = 1.0
+        self._current_energy = self._capacity * initial_charge_ratio
 
         self._lifetime_energy_consumed = 0.0
         self._lifetime_emissions = 0.0
@@ -215,7 +209,7 @@ class EnergySystem(SimulationBase, ABC):
         self._predicted_energy = None
 
     @abstractmethod
-    def refill(self, amount: float, duration: float) -> Generator[Event, None, None]:
+    def refill(self, amount: float, duration: float) -> Generator[Event]:
         """
         Refill energy (charge or refuel).
 

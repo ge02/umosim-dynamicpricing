@@ -52,7 +52,7 @@ def week(time_min: float) -> dict[str, float]:
 
     return dict(zip(WEEK_FEATURES, (math.sin(angle), math.cos(angle)), strict=True))
 
-def box(features: Sequence[str], signed_entries: Sequence[str] = ()) -> Box:
+def box(features: Sequence[str], signed_entries: Sequence[str] = ()) -> Box[np.float32]:
     """Return the observation space for the ``features``.
 
     Follows the Gymnasium convention of ``low`` and ``high`` arrays, with ``dtype`` float32.

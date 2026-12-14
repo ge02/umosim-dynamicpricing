@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, cast
 
-import h3
 import simpy
-from shapely.geometry import Polygon
 
 from simulation.environment.geodesic_position import GeodesicPosition
 from simulation.helper.simulation_base import SimulationBase
@@ -18,6 +16,9 @@ if TYPE_CHECKING:
 
     from simulation.context.simulation_context import SimulationContext
     from simulation.helper.types import RegionId
+    from simulation.infrastructure.charging_stations.charging_infrastructure import (
+        ChargingInfrastructure,
+    )
 
 
 class _PlugEventSubscriber(Protocol):
@@ -34,10 +35,32 @@ class _ChargingRequest(Protocol):
     charging_duration: float | None
 
 
-class ChargingStation(SimulationBase):  # noqa: D101
+class ChargingStation(SimulationBase):
+    """
+    Physical charging station in one hexagon, with plugs and a queue.
+
+    Parameters
+    ----------
+    sim : SimulationContext
+        Simulation context.
+    charging_infrastructure : ChargingInfrastructure
+        Owning charging infrastructure.
+    cs_id : int
+        ID of the station within its charging infrastructure.
+    location : RegionId
+        Hexagon of the station.
+    power : float
+        Charging power per plug (kW).
+    capacity : int
+        Number of plugs.
+    queue_size : int
+        Maximum number of vehicles that wait for a plug.
+    """
+
     __slots__ = (
         "_capacity",
         "_centre",
+        "_charging_infrastructure",
         "_cs_id",
         "_current_queue_time",
         "_env",
@@ -46,8 +69,8 @@ class ChargingStation(SimulationBase):  # noqa: D101
         "_plug_in_lock",
         "_plug_out_lock",
         "_plugs",
-        "_polygon",
         "_power",
+        "_price_per_kWh",
         "_queue",
         "_queue_size",
         "_sim",
@@ -58,7 +81,8 @@ class ChargingStation(SimulationBase):  # noqa: D101
     def __init__(
         self,
         sim: SimulationContext,
-        cs_id: int,  # ID of the charging station in relation to the charging infrastructure it belongs to
+        charging_infrastructure: ChargingInfrastructure,
+        cs_id: int,
         location: RegionId,
         power: float,
         capacity: int,
@@ -69,15 +93,18 @@ class ChargingStation(SimulationBase):  # noqa: D101
         self._env = sim.env
         self._cs_id = cs_id
         self._capacity = capacity
-        self._polygon = Polygon(
-            [(lon, lat) for lat, lon in h3.cell_to_boundary(location)]
-        )
         self._centre = GeodesicPosition(
-            self._sim, self._polygon.centroid.y, self._polygon.centroid.x
+            sim, *sim.geo_env.get_centroid(location), location
         )
         self._plugs = simpy.PriorityResource(self._env, capacity=capacity)
         self._location = location
         self._power = power  # kW
+
+        self._charging_infrastructure = charging_infrastructure
+        self._price_per_kWh: float = (
+            0.0  # set by the charging infrastructure's price broadcast
+        )
+
         self._queue: list[object] = []
         self._queue_size = queue_size
         self._current_queue_time: float = 0.0
@@ -101,7 +128,7 @@ class ChargingStation(SimulationBase):  # noqa: D101
 
     @property
     def cs_id(self) -> int:
-        """ID of the charging station in relation to the charging infrastructure it belongs to."""
+        """ID of the charging station within its charging infrastructure."""
         return self._cs_id
 
     @property
@@ -113,7 +140,11 @@ class ChargingStation(SimulationBase):  # noqa: D101
         return self._power
 
     @property
-    def centre(self) -> GeodesicPosition:  # noqa: D102
+    def centre(self) -> GeodesicPosition:
+        """Centre of the station's hexagon.
+
+        This is also the position vehicles drive to when they are assigned to this station.
+        """
         return self._centre
 
     @property
@@ -121,8 +152,9 @@ class ChargingStation(SimulationBase):  # noqa: D101
         return self._location
 
     @property
-    def polygon(self) -> Polygon:  # noqa: D102
-        return self._polygon
+    def queue(self) -> list[object]:
+        """Queue of vehicles waiting for a plug."""
+        return self._queue
 
     @property
     def queue_size(self) -> int:  # noqa: D102
@@ -140,11 +172,24 @@ class ChargingStation(SimulationBase):  # noqa: D101
     def vehicle_unplugged(self) -> simpy.Event:  # noqa: D102
         return self._vehicle_unplugged
 
+    @property
+    def price_per_kWh(self) -> float:
+        """Current price per kWh, the last broadcast by the charging infrastructure."""
+        return self._price_per_kWh
+
+    def update_price(self, price_per_kWh: float) -> None:
+        """Receive the current price per kWh from the charging infrastructure."""
+        self._price_per_kWh = price_per_kWh
+
+    def average_price(self, start: float, end: float) -> float:
+        """Time-weighted price per kWh for charging between start and end."""
+        return self._charging_infrastructure.average_price(start, end)
+
     def register_event_subscriber(self, subscriber: _PlugEventSubscriber) -> None:
         """Register a listener for plug-in / plug-out events."""
         self._event_subscribers.append(subscriber)
 
-    def plug_in_notify(self) -> Generator[Event, None, None]:
+    def plug_in_notify(self) -> Generator[Event]:
         """Signal a plug-in and await acknowledgement from subscribers.
 
         Yields
@@ -167,7 +212,7 @@ class ChargingStation(SimulationBase):  # noqa: D101
                     x.processed_plug_in_event = self._env.event()
             self._vehicle_plugged_in = self._env.event()
 
-    def plug_out_notify(self) -> Generator[Event, None, None]:
+    def plug_out_notify(self) -> Generator[Event]:
         """Signal a plug-out and await acknowledgement from subscribers.
 
         Yields
@@ -191,7 +236,7 @@ class ChargingStation(SimulationBase):  # noqa: D101
 
             self._vehicle_unplugged = self._env.event()
 
-    def calc_current_queue_time(self) -> Generator[Event, None, None]:
+    def calc_current_queue_time(self) -> Generator[Event]:
         """Continuously estimate the expected queue wait time.
 
         Yields

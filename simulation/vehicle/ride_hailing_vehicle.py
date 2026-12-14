@@ -32,6 +32,7 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
         "_is_electric",
         "_price_per_minute",
         "_reservation",
+        "_shift_check_interval_min",
         "_vehicle_assignment",
     )
 
@@ -42,6 +43,7 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
         position: GeodesicPosition,
         vehicle_config: VehicleConfig,
         driver_availability_vector: list[int],
+        shift_check_interval_min: int,
         ledger: VehicleLedger,
     ) -> None:
         super().__init__(
@@ -59,6 +61,7 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
         )
 
         self._driver_availability_vector = driver_availability_vector
+        self._shift_check_interval_min = shift_check_interval_min
 
         # Vehicle Events
         self._arrived_at_pick_up_position: Event = self._env.event()
@@ -105,9 +108,31 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
 
         return total_energy
 
-    def move_to_pick_up_position(  # noqa: D102
+    @property
+    def arrived_at_pick_up_position(self) -> Event:
+        """Event that succeeds when the vehicle reaches the pickup position."""
+        return self._arrived_at_pick_up_position
+
+    def move_to_pick_up_position(
         self, vehicle_assignment: VehicleAllocation
-    ) -> Generator[Event, None, None]:
+    ) -> Generator[Event]:
+        """Drive to the pickup position and succeed ``arrived_at_pick_up_position``.
+
+        Parameters
+        ----------
+        vehicle_assignment : VehicleAllocation
+            Allocation whose transportation alternative holds the route to the pickup.
+
+        Yields
+        ------
+        Event
+            SimPy events while the vehicle drives the route.
+
+        Raises
+        ------
+        Exception
+            If the allocation has no route to the pickup.
+        """
         self._vehicle_assignment = vehicle_assignment
 
         if vehicle_assignment.transportation_alternative.route_to_pickup is None:
@@ -193,9 +218,25 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
         self._set_state(VehicleStates.STANDBY)
 
     # TODO: Should this be part of the EnergySystem ?
-    def charge(  # noqa: D102
-        self, charging_time: float, charge_amount: float = 0
-    ) -> Generator[Event, None, None]:
+    def charge(
+        self, charging_time: float, price_per_kWh: float, charge_amount: float = 0
+    ) -> Generator[Event]:
+        """Refill the energy system and record the added energy in the ledger.
+
+        Parameters
+        ----------
+        charging_time : float
+            Duration of the refill (minutes).
+        price_per_kWh : float
+            Price the ledger records for each kWh.
+        charge_amount : float
+            Energy to add (kWh or Liters). 0 fills up to the capacity.
+
+        Yields
+        ------
+        Event
+            SimPy events while the energy system refills.
+        """
         self._set_state(VehicleStates.CHARGING)
 
         if charge_amount == 0:
@@ -209,7 +250,9 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
         yield from self.energy_system.refill(charge_amount, charging_time)
 
         self._ledger.record_energy_charged(
-            self, self.energy_system.current_energy_absolute - energy_before
+            self,
+            self.energy_system.current_energy_absolute - energy_before,
+            price_per_kWh=price_per_kWh,
         )
 
         self.logger.debug(
@@ -263,11 +306,17 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
 
         return go_offline
 
-    def run_shift_check_process(self) -> Generator[Event, None, None]:
+    def run_shift_check_process(self) -> Generator[Event]:
+        """Decide at each shift check whether the driver goes online or offline.
+
+        An offline driver may go online and a standby driver may go offline.
+        A driver in any other state waits for the next check.
+
+        Yields
+        ------
+        Event
+            SimPy timeouts between the shift checks.
         """
-        Run availability decision-making process of drivers
-        :return:
-        """  # noqa: D205, D400
         while True:
             # If the driver is offline we check the decision of getting online
             if self.state is VehicleStates.OFFLINE:
@@ -294,5 +343,4 @@ class RideHailingVehicle(Vehicle, ReservableMixin):  # noqa: D101
                             | self._charging_station_plugged_out
                         )
                         self._go_offline()
-            # we check driver decisions every one hour
-            yield self._env.timeout(15)
+            yield self._env.timeout(self._shift_check_interval_min)

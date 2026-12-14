@@ -109,7 +109,7 @@ class DistributedChargingTask(VehicleTask["RideHailingVehicle"]):
         if isinstance(vehicle, ReservableInterface):
             vehicle.cancel_queued_user_reservation(reason)
 
-    def _run(self) -> Generator[Event, None, None]:
+    def _run(self) -> Generator[Event]:
         vehicle = self._vehicle
 
         if vehicle.propulsion_type != PropulsionType.BATTERY_ELECTRIC:
@@ -205,7 +205,15 @@ class DistributedChargingTask(VehicleTask["RideHailingVehicle"]):
 
             self._pre_charging_checkpoint.succeed(self._env.now)
 
-            yield self._env.process(vehicle.charge(actual_duration, self._kWh_charged))
+            yield self._env.process(
+                vehicle.charge(
+                    charging_time=actual_duration,
+                    price_per_kWh=self._charging_station.average_price(
+                        self._env.now, self._estimated_completion_time
+                    ),
+                    charge_amount=self.kWh_charged,
+                )
+            )
 
         vehicle.unplug_from_charging_station()
         self._env.process(self._charging_station.plug_out_notify())

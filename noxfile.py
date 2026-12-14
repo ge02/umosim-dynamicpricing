@@ -49,6 +49,26 @@ def pre_commit(session: nox.Session) -> None:
     session.run("pre-commit", *args)
 
 
+@nox.session(name="interrogate")
+def interrogate(session: nox.Session) -> None:
+    """Check docstring coverage and regenerate the badge in docs/_static/.
+
+    Fails when the coverage drops below ``fail-under`` in ``pyproject.toml``.
+
+    Parameters
+    ----------
+    session : nox.Session
+        Nox session.
+    """
+    session.run_install(
+        *UV_SYNC_COMMAND,
+        "--no-install-project",
+        "--group=docs",
+        env={"UV_PROJECT_ENVIRONMENT": session.virtualenv.location},
+    )
+    session.run("interrogate", *(session.posargs or ("simulation",)))
+
+
 @nox.session(name="docs")
 def docs(session: nox.Session) -> None:
     """Build the HTML documentation into docs/_build/html, failing on any warning.
@@ -124,3 +144,18 @@ def pytest_e2e(session: nox.Session) -> None:
         "end_to_end",
         "tests/end_to_end",
     )
+
+
+@nox.session(name="benchmark", python=python_versions[-1], default=False)
+def benchmark(session: nox.Session) -> None:
+    """Compare CPU time and peak memory of end-to-end scenarios against a commit.
+
+    Not run by default, since the comparison takes quite long.
+    Options go after ``--``, e.g. ``nox -s benchmark -- --base develop``.
+
+    Parameters
+    ----------
+    session : nox.Session
+        Nox session.
+    """
+    session.run("python", "benchmarks/compare.py", *session.posargs)
