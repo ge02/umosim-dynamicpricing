@@ -82,6 +82,7 @@ _DISTANCE_SCALE_M = 3000.0
 _QUEUE_SCALE = 2.0
 _INBOUND_SCALE = 5.0
 _SENT_SCALE = 10.0
+_MEAN_CHARGE_MIN = 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +105,7 @@ class FleetObjective:
 
     fleet_weight: float = 1.0
     session_cost: float = 0.0
+    waiting_cost_per_min: float = 0.0 # cost of a vehicle minute spent queueing at the station
     fallback_penalty: float = 10.0 # penalty when the agent chooses an unreachable station
 
     def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool) -> float:
@@ -117,8 +119,8 @@ class FleetObjective:
         if option is None:
             return 0.0
         drive_cost = option.distance_m / 1000 * choice.vehicle.cost_config.PER_KM
-        return -(drive_cost + self.session_cost)
-
+        wait_cost = self.waiting_cost_per_min * expected_wait_min(choice, option)
+        return -(drive_cost + self.session_cost + wait_cost)
 
 @dataclass(slots=True)
 class _Episode:
@@ -331,3 +333,11 @@ def _request(request: DecisionRequest) -> ChargingRequest:
         msg = f"Expected a ChargingRequest as the decision payload, got {type(payload).__name__}."
         raise TypeError(msg)
     return payload
+
+def expected_wait_min(choice: ChargingRequest, option: StationOption) -> float:
+        """Return a rough wait for a plug: the vhielces ahead (queued + driving there) beyond the free plugs, served ``capacity`` at a time."""
+        station = option.station
+        ahead = len(station.plugs.queue) + choice.inbound.get(station.location, 0) - option.free_plugs
+        if ahead < 0:
+            return 0.0 # at least one plug is free when this vehicle is counted
+        return (ahead + 1) / station.capacity * _MEAN_CHARGE_MIN

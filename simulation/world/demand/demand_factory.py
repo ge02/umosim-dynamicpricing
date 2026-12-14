@@ -112,7 +112,7 @@ class DemandFactory(SimulationBase):
 
         self._load_modifiers()
 
-        self._arrival_rates = self._expected_arrival_rates()
+        self._arrival_rates = self._expected_arrival_rates(demand_profile)
 
     def expected_arrivals(self, start_min: float, end_min: float) -> float:
         """Return the expected trip requests from ``start_min``to ``end_min``(min) under the profile and the modifiers."""
@@ -131,9 +131,9 @@ class DemandFactory(SimulationBase):
         
         return expected
 
-    def _expected_arrival_rates(self) -> dict[tuple[bool, float], float]:
+    def _expected_arrival_rates(self, demand_profile: DataFrame) -> dict[tuple[bool, float], float]:
         """Return the expected trip requests per bucket summed over all origins, keyed by (is_weekend, time_bucket)."""
-        profile = self._demand_profile.drop_duplicates(
+        profile = demand_profile.drop_duplicates(
             [demand_schema.ORIGIN, demand_schema.IS_WEEKEND, demand_schema.TIME_BUCKET]
         )
         # spawn_demand_process divides the mean inter-arrival time by the modifier, so the modifier multiplies the rate
