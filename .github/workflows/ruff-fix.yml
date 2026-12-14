@@ -12,7 +12,7 @@ jobs:
       contents: read
     env:
       # Dependabot runs get no Actions secrets
-      USE_APP: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
+      USE_APP: ${{ vars.RUFF_BOT_CLIENT_ID != '' && github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
       # Fixes are pushed as the bot GitHub App. A GITHUB_TOKEN commit on a pull request holds the
       # next CI run for maintainer approval, and the develop ruleset rejects it.
