@@ -61,6 +61,7 @@ class DemandFactory(SimulationBase):
     """
 
     __slots__ = (
+        "_arrival_rates",
         "_config",
         "_daily_resolution",
         "_demand_profile",
@@ -97,6 +98,36 @@ class DemandFactory(SimulationBase):
         self._user_factory = UserFactory(sim, world)
 
         self._load_modifiers()
+
+        self._arrival_rates = self._expected_arrival_rates()
+
+    def expected_arrivals(self, start_min: float, end_min: float) -> float:
+        """Return the expected trip requests from ``start_min``to ``end_min``(min) under the profile and the modifiers."""
+        bucket_min = self._temporal_resolution * 60
+        expected = 0.0
+        time = start_min
+        while time < end_min:
+            # step to the end of the bucket or of the window, whichever comes first
+            step = min(bucket_min - time % bucket_min, end_min - time)
+            key = (
+                SimulationTimeConverter.convert_to_day_of_week_bucket(time),
+                SimulationTimeConverter.convert_to_temporal_bucket(time, self._temporal_resolution),
+            )
+            expected += self._arrival_rates.get(key, 0.0) * step / bucket_min
+            time += step
+        
+        return expected
+
+    def _expected_arrival_rates(self) -> dict[tuple[bool, float], float]:
+        """Return the expected trip requests per bucket summed over all origins, keyed by (is_weekend, time_bucket)."""
+        profile = self._demand_profile.drop_duplicates(
+            [demand_schema.ORIGIN, demand_schema.IS_WEEKEND, demand_schema.TIME_BUCKET]
+        )
+        # spawn_demand_process divides the mean inter-arrival time by the modifier, so the modifier multiplies the rate
+        rates = profile[demand_schema.ORIGIN_ARRIVAL_RATE] * profile[demand_schema.ORIGIN].map(self._modifiers).fillna(1.0)
+        totals = rates.groupby([profile[demand_schema.IS_WEEKEND], profile[demand_schema.TIME_BUCKET]]).sum()
+
+        return {(bool(weekend), float(bucket)): float(rate) for (weekend, bucket), rate in totals.items()}
 
     def _load_demand_profile(self) -> DataFrame:
         """Load the demand profile from the configured path using the DemandImporter."""

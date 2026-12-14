@@ -92,9 +92,10 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
             scheduled_sessions: list[ChargingSession] = []
 
             # 1. Fetch vehicles that need to be charged
-            vehicles_to_charge = self._operator.fleet.mark_vehicles_to_be_charged(
-                self._recharge_threshold
-            )
+            # vehicles_to_charge = self._operator.fleet.mark_vehicles_to_be_charged(
+            #     self._recharge_threshold
+            # )
+            vehicles_to_charge = self._select_vehicles_to_charge(self._recharge_threshold)
 
             self.logger.debug(
                 "There are %s vehicles currently below SOC threshold and an additional %s after task completion.",
@@ -120,23 +121,24 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
                 continue
 
             # 2.b Get latest known capacity
-            # for virtual CS, we can use the capacity, as it gets updated
-            capacity_to_consider: dict[str, int] = {}
-            if is_bearable(
-                self._operator.charging_infrastructure, VirtualChargingInfrastructure
-            ):
-                capacity_to_consider = {
-                    x.location: x.capacity
-                    for x in self._operator.charging_infrastructure.charging_stations
-                    if x.capacity > 0
-                }
-            else:
-                # otherwise we need to consider capacity minus current plugged in vehicles:
-                capacity_to_consider = {
-                    x.location: x.capacity - len(x.plugs.users)
-                    for x in self._operator.charging_infrastructure.charging_stations
-                    if x.capacity - len(x.plugs.users) > 0
-                }
+            # # for virtual CS, we can use the capacity, as it gets updated
+            # capacity_to_consider: dict[str, int] = {}
+            # if is_bearable(
+            #     self._operator.charging_infrastructure, VirtualChargingInfrastructure
+            # ):
+            #     capacity_to_consider = {
+            #         x.location: x.capacity
+            #         for x in self._operator.charging_infrastructure.charging_stations
+            #         if x.capacity > 0
+            #     }
+            # else:
+            #     # otherwise we need to consider capacity minus current plugged in vehicles:
+            #     capacity_to_consider = {
+            #         x.location: x.capacity - len(x.plugs.users)
+            #         for x in self._operator.charging_infrastructure.charging_stations
+            #         if x.capacity - len(x.plugs.users) > 0
+            #     }
+            capacity_to_consider = self._free_plugs()
 
             # 2.c early stop if all charging stations are out of capacity and queueing is disallowed5
             if not capacity_to_consider and not self._allow_queue:
@@ -147,7 +149,7 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
 
             # 3. Assign vehicles to charging stations, greedily by closest available
             for vehicle in vehicles_to_charge:
-                if not capacity_to_consider:
+                if not capacity_to_consider and not self._allow_queue:
                     # no charging stations available because capacity exhausted
                     self.logger.debug(
                         "Reserved capacity at all charging stations exhausted, skipping creation of charging tasks after %s tasks were created.",
@@ -185,9 +187,15 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
                 self._env.process(self._track_session(session))
 
                 # 3.f Update known capacity
-                capacity_to_consider[selected_cs_location] -= 1
-                if capacity_to_consider[selected_cs_location] == 0:
-                    del capacity_to_consider[selected_cs_location]
+                # capacity_to_consider[selected_cs_location] -= 1
+                # if capacity_to_consider[selected_cs_location] == 0:
+                #     del capacity_to_consider[selected_cs_location]
+                
+                # a vehicle sent to a full station queues there, possible only when queueing is allowed
+                if selected_cs_location in capacity_to_consider:
+                    capacity_to_consider[selected_cs_location] -= 1
+                    if capacity_to_consider[selected_cs_location] == 0:
+                        del capacity_to_consider[selected_cs_location]
 
             # 4. Execute scheduled charging sessions
             self.logger.debug(
@@ -232,6 +240,8 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
 
         Subclasses override it to choose the station another way, e.g. ``BrokeredChargingOperations``.
 
+        "Where to charge" hook for the rl agent.
+
         Parameters
         ----------
         vehicle : RideHailingVehicle
@@ -244,6 +254,10 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
         ChargingStation or None
             Selected charging station. None when the vehicle cannot reach it, which skips the vehicle this round.
         """
+        if not capacity_to_consider:
+            # every plug is taken this round, the greedy rule does not queue
+            return None
+        
         # 3.a get region of vehicle at destination (if moving) or current position (if not moving)
         region = vehicle.destination.get_region_id()
         
@@ -273,3 +287,36 @@ class RideHailingGreedyChargingOperations(RideHailingOperations):
             return None
         
         return selected_cs
+
+    def _select_vehicles_to_charge(self, threshold: float) -> list[RideHailingVehicle]:
+        """Select vehicles to charge based on the recharge threshold.
+
+        Subclasses override it to choose the vehicles another way, e.g. ``BrokeredChargingOperations``.
+
+        "When to charge" hook for the rl agent.
+
+        Parameters
+        ----------
+        threshold : float
+            Predicted state of charge below which a vehicle is a candidate.
+
+        Returns
+        -------
+        list of RideHailingVehicle
+            Vehicles that are candidates for charging.
+        """
+        return self._operator.fleet.mark_vehicles_to_be_charged(threshold)
+
+    def _free_plugs(self) -> dict[str, int]:
+        """Return the free plugs per charging station location, only locations with at least one."""
+        stations = self._operator.charging_infrastructure.charging_stations
+        # for virtual CS, we can use the capacity, as it gets updated
+        if is_bearable(self._operator.charging_infrastructure, VirtualChargingInfrastructure):
+            return {x.location: x.capacity for x in stations if x.capacity > 0}
+        # otherwise we need to consider capacity minus current plugged in vehicles:
+        return {
+            x.location: x.capacity - len(x.plugs.users)
+            for x in stations
+            if x.capacity - len(x.plugs.users) > 0
+        }
+    

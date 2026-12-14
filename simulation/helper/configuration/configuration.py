@@ -365,6 +365,10 @@ class VehicleConfig(ConfigBaseModel):
     ENERGY_CAPACITY: float = Field(gt=0)  # kWh or Liters
     ENERGY_CONSUMPTION_PER_KM: float = Field(ge=0)  # kWh/km or Liters/km
     INITIAL_CHARGE_RATIO: float | None = Field(default=None, ge=0, le=1)
+    INITIAL_CHARGE_RATIO_RANGE: tuple[float, float] | None = Field(
+        default=None,
+        description="Bounds (low, high) of a uniform draw of the inital charge ratio, one per vehicle. Overrides INITIAL_CHARGE_RATIO."
+    )
     ENERGY_RESERVE_RATIO: float | None = Field(
         default=None, ge=0, le=1, description="Reserve energy ratio to maintain"
     )

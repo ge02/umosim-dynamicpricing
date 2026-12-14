@@ -40,6 +40,17 @@ STATE_FEATURES = tuple(state.name.lower() for state in STATE_GROUPS)
 CLOCK_FEATURES = ("clock_sin", "clock_cos")
 """Entry names of the sine and cosine of the time of day, both in -1 to 1."""
 
+WEEK_FEATURES = ("week_sin", "week_cos")
+"""Entry names of the sine and cosine of the time of week, both in -1 to 1. Simulation time 0 is Monday 00:00."""
+
+MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY
+
+def week(time_min: float) -> dict[str, float]:
+    """Return the sine and cosine of the time of week at the simulation time ``time_min`` (min),
+    keyed by ``WEEK_FEATURES``."""
+    angle = 2 * math.pi * (time_min % MINUTES_PER_WEEK) / MINUTES_PER_WEEK
+
+    return dict(zip(WEEK_FEATURES, (math.sin(angle), math.cos(angle)), strict=True))
 
 def box(features: Sequence[str], signed_entries: Sequence[str] = ()) -> Box:
     """Return the observation space for the ``features``.

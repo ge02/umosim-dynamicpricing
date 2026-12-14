@@ -161,6 +161,10 @@ class RideHailingSearchEngine(SearchEngine):
 
         # if vehicle_search_task.transport_task.viable_vehicle_modes['AutonomousCar'] == 1:
         for car in AVs_in_area:
+            # Reserved for another user or a scheduled charge, so the allocation refuses it
+            if car.is_reserved:
+                continue
+            
             # Calc waiting time
             if car.state is VehicleStates.STANDBY:
                 route_to_pick_up = Route(car.position, origin)

@@ -10,5 +10,9 @@ from rl.adapters.charging import(
     ChargingChoice,
     StationOption,
 )
+from rl.adapters.charging_management import(
+    BrokeredChargingManagementOperations,
+    ChargingRequest,
+)
 
-__all__ = ["BrokeredAdmissionSearchEngine", "BrokeredChargingOperations", "ChargingChoice", "Search", "StationOption"]
+__all__ = ["BrokeredAdmissionSearchEngine", "BrokeredChargingManagementOperations", "BrokeredChargingOperations", "ChargingChoice", "ChargingRequest", "Search", "StationOption"]

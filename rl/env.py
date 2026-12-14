@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
 import numpy as np
+from gymnasium.utils import seeding
 
 from rl.channel import DecisionChannel
 from rl.problem import ActT, ObsT, Period
@@ -32,6 +33,16 @@ MAX_SEED = 2**32
 
 ENV_ID = "Umosim-v0"
 """Gymnasium id of ``UmosimEnv``, e.g. ``gymnasium.make("rl.env:Umosim-v0", ...)``."""
+
+def first_episode_seed(seed: int) -> int:
+    """Return the simulation seed of the episode ``UmosimEnv.reset(seed=seed)`` starts.
+    
+    A run outside the environment, such as the greedy baseline without a decision broker,
+    passes it to ``Simulation`` to runt the same episode.
+    """
+    rng, _ = seeding.np_random(seed)
+    
+    return int(rng.integers(1, MAX_SEED))
 
 
 class _GlobalRandomState:
