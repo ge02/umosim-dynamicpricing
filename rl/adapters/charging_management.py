@@ -100,12 +100,19 @@ class BrokeredChargingManagementOperations(RideHailingGreedyChargingOperations):
         # Counted now, not when the process starts, so later decisions of the same round see it
         self._inbound[session.charging_station.location] += 1
         self._env.process(self._track_arrival(session))
+        self._env.pricess(self._track_waiting(session))
         return super()._track_session(session)
 
     def _track_arrival(self, session: ChargingSession) -> Generator[AnyOf, object, None]:
         """AnyOf tracks whatever happens first of {Vehicle arrives at the station, vehicle driving to CS is aborted or session ends for any other reason} and tracks it. After, the vehicle is ignored from tracking."""
         yield AnyOf(self._env, [session.arrival_at_cs_checkpoint, session.finished])
         self._inbound[session.charging_station.location] -= 1
+
+    def _track_waiting(self, session: ChargingSession):
+        """Wait until the session ends, then read its waiting time (None if it was aborted)."""
+        yield AnyOf(self._env, [session.finished])
+        if session.waiting_time is not None:
+            self._waiting_minutes.append(session.waiting_time)
 
     def _charging_request(self, vehicle, capacity_to_consider) -> ChargingRequest:  # noqa: ANN001
         """Return every charging station as seen from the vehicle, nearest first."""
