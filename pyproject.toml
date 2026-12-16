@@ -21,7 +21,6 @@ dependencies = [
   "geopandas>=1.1.4",
   "h3>=4.5.0",
   "haversine>=2.9.0",
-  "jupyterlab>=4.6.4",
   "matplotlib>=3.11.1",
   "pandas>=3.0.5",
   "prettytable>=3.18.0",
@@ -29,7 +28,7 @@ dependencies = [
   "pydantic>=2.13.4",
   "shapely>=2.1.2",
   "simpy>=4.1.2",
-  "stable-baselines3>=2.9.0; sys_platform != 'darwin' or platform_machine != 'x86_64'", # torch has no Intel Mac build since 2.2.2
+  "stable-baselines3>=2.9.2",
   "statsmodels>=0.14.6",
 ]
 [dependency-groups]
@@ -60,16 +59,6 @@ typing = [
 docs = [
   "autodoc-pydantic>=2.2.0",
   "interrogate>=1.7.0",
-  "myst-parser>=5.1.0",
-  "pydata-sphinx-theme>=0.21.0",
-  "sphinx>=9.0.4",
-  "sphinx-argparse>=0.6.1",
-  "sphinx-copybutton>=0.5.2",
-  "sphinx-design>=0.7.0",
-]
-
-docs = [
-  "autodoc-pydantic>=2.2.0",
   "myst-parser>=5.1.0",
   "pydata-sphinx-theme>=0.21.0",
   "sphinx>=9.0.4",
