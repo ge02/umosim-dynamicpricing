@@ -144,22 +144,25 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     ----------
     reward : FleetObjective
         Reward of each step.
+    n_stations : int
+        Charging stations of the operator. Fixes the action and observation spaces.
     """
 
-    def __init__(self, reward: FleetObjective = FleetObjective()) -> None:
+    def __init__(self, reward: FleetObjective = FleetObjective(), n_stations: int = N_STATIONS) -> None:
         super().__init__()
         self._reward = reward
         self._episode: _Episode | None = None
         self._n_stations = n_stations
+        self._features = features(n_stations)
 
     @property
     def observation_space(self) -> Box:
-        """Return the flat ``Box`` in ``FEATURES`` order, sine and cosine entries in -1 to 1 and the rest in 0 to 1."""
-        return box(FEATURES, signed_entries=(*CLOCK_FEATURES, *WEEK_FEATURES))
+        """Return the flat ``Box`` in ``features`` order, sine and cosine entries in -1 to 1 and the rest in 0 to 1."""
+        return box(self._features, signed_entries=(*CLOCK_FEATURES, *WEEK_FEATURES))
 
     @property
     def action_space(self) -> Discrete:
-        """Return keep serving and the three candidate stations."""
+        """Return keep serving and one action per charging station."""
         return Discrete(1 + self._n_stations)
 
     def on_episode_start(self, simulation: Simulation) -> None:
@@ -169,6 +172,8 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         ------
         TypeError
             If the operations are not ``BrokeredChargingManagementOperations``.
+        ValueError
+            If the operator has another number of charging stations then ``n_stations``.
         """
         super().on_episode_start(simulation) # Pick the operator and start to settle its revenue and cost.
         operations = self.operator.operations
@@ -176,6 +181,10 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         if not isinstance(operations, BrokeredChargingManagementOperations):
             msg = f"{type(operations).__name__} is not BrokeredChargingManagementOperations. Configure operations that are."
             raise TypeError(msg)
+        n_stations = len(self.operator.charging_infrastructure.charging_stations)
+        if n_stations != self._n_stations:
+            msg = f"The operator has {n_stations} charging stations, the problem was built for {self._n_stations}."
+            raise ValueError(msg)
         self._episode = _Episode(area=_service_area(self.operator.fleet.vehicles))
 
     def close_period(self, simulation: Simulation, period: Period) -> None:
