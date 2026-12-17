@@ -50,29 +50,17 @@ if TYPE_CHECKING:
     from simulation.simulation import Simulation
     from simulation.vehicle.vehicle import Vehicle
 
-KEEP_SERVING, CLOSEST, SECOND_CLOSEST, CLOSEST_FREE = range(4)
-"""Actions, relative to the vehicle so the policy carries over to other station layouts."""
+KEEP_SERVING = 0
+"""Action 0 keeps the vehicle in service, action k charges at station k-1 in fixed station order."""
 
-CANDIDATES = ("closest", "second", "free")
-"""Candidate stations of actions 1 to 3, in order."""
+N_STATIONS = 6
+"""Charging stations of the project, each one action and one observation block."""
 
-CANDIDATE_ENTRIES = ("distance", "reachable", "used", "free", "queue", "inbound")
+STATION_ENTRIES = ("distance", "reachable", "used", "free", "queue", "inbound")
 VEHICLE_FEATURES = ("soc", "lat", "lon")
 FLEET_SOC_FEATURES = ("soc_below_30", "soc_below_50")
 DEMAND_FEATURES = ("open_requests", "forecast_1h", "forecast_2h")
 ROUND_FEATURES = ("sent_this_round",)
-
-FEATURES = (
-    *VEHICLE_FEATURES,
-    *(f"{candidate}_{entry}" for candidate in CANDIDATES for entry in CANDIDATE_ENTRIES),
-    *STATE_FEATURES,
-    *FLEET_SOC_FEATURES,
-    *CLOCK_FEATURES,
-    *WEEK_FEATURES,
-    *DEMAND_FEATURES,
-    *ROUND_FEATURES,
-)
-"""Observation entries in order. ``transporting`` of ``STATE_FEATURES`` is the share of active trips."""
 
 # OPERATING_COSTS = (CostType.VEHICLE_DISTANCE, CostType.VEHICLE_RELOCATION_DISTANCE, CostType.VEHICLE_CHARGING)
 OPERATING_COSTS = (CostType.VEHICLE_RELOCATION_DISTANCE, CostType.VEHICLE_DISTANCE, CostType.VEHICLE_CHARGING) # only costs of driving to the selected CS, charging costs
@@ -105,14 +93,15 @@ class FleetObjective:
 
     fleet_weight: float = 1.0
     session_cost: float = 0.0
-    waiting_cost_per_min: float = 0.0 # cost of a vehicle minute spent queueing at the station
+    waiting_cost_per_min: float = 0.0 # cost of a vehicle minute spent queueing at the station, needs to be set in training statement
+    missed_trip_cost: float = 0.0 # cost of an unserved trip
     fallback_penalty: float = 10.0 # penalty when the agent chooses an unreachable station
 
-    def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool) -> float:
-        """Return the own reward of the decision + the weighted fleet profit of the period - the fallback penalty"""
+    def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool, missed_trips: float) -> float:
+        """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the fallback penalty"""
         cost = sum(settlement.costs_by_type.get(cost_type, 0.0) for cost_type in OPERATING_COSTS)
         fleet_profit = settlement.revenue - cost
-        return own + self.fleet_weight * fleet_profit - (self.fallback_penalty if is_fallback else 0.0)
+        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0)
 
     def own(self, choice: ChargingRequest, option: StationOption | None) -> float:
         """Return the own reward of the decision, ``option`` None when the vehicle stays in service."""
@@ -139,6 +128,7 @@ class _Episode:
     sent: int = 0
     fallbacks: int = 0
     skipped: int = 0
+    missed_trips: int = 0
 
 
 class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
@@ -160,6 +150,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         super().__init__()
         self._reward = reward
         self._episode: _Episode | None = None
+        self._n_stations = n_stations
 
     @property
     def observation_space(self) -> Box:
@@ -169,7 +160,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     @property
     def action_space(self) -> Discrete:
         """Return keep serving and the three candidate stations."""
-        return Discrete(4)
+        return Discrete(1 + self._n_stations)
 
     def on_episode_start(self, simulation: Simulation) -> None:
         """Pick the operator, check its operations, then start a fresh episode state.
@@ -220,32 +211,44 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     ) -> ChargingStation | None:
         """Return the station the action picks, or None to keep the vehicle in service.
 
+        Called once per eligible vehicle. The trainer passes in the DQN's action, and the return value goes
+        back through the broker to the adapter's ``_select_charging_station()``.
+
+        A ChargingStation sends the vehicle to charge. None keeps it in service.
+
         Raises
         ------
         ValueError
             If the action is not in 0 to 3.
         """
-        index = int(np.asarray(action).item())
-        if not 0 <= index < 4:
+        index = int(np.asarray(action).item()) # SB3 gives the action as a numpy scalar or a 0d/1-element array. Turning this into int
+
+        # Check that only valid actions (Discrete(4)) are allowed
+        if not 0 <= index < self._n_stations:
             msg = f"Expected an action in 0 to 3, got {index}."
             raise ValueError(msg)
-        choice = _request(request)
-        episode = self._current
-        episode.answered = True
+        choice = _request(request) # Get the ChargingRequest, it holds the vehicle, all stations sorted nearest first, inboudn counts and number sent this round
+        episode = self._current # Holds the _Episode state of the current episode
+        episode.answered = True # Stores that this step has a decision
         episode.is_fallback = False
         episode.own = 0.0
         if index == KEEP_SERVING:
             episode.kept += 1
             return None
-        option = candidates(choice)[index - 1]
+        # option = candidates(choice)[index - 1]
+        option = choice.options[index - 1]
+
+        # TODO: The agent design should not allow for a fallback, agent should learn not to choose unreachable stations.
         if not option.is_reachable:
             episode.is_fallback = True
             episode.fallbacks += 1
             option = _nearest_reachable(choice)
+
         if option is None:
             episode.skipped += 1
             return None
         episode.sent += 1
+        
         # Priced at the station the vehicle really drives to, the fallback one included
         episode.own = self._reward.own(choice, option)
         return option.station
@@ -256,7 +259,12 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         if not episode.answered:
             msg = "compute_reward() needs an answered decision. Call apply_action() first."
             raise RuntimeError(msg)
-        return self._reward.of(self.settlement, episode.own, episode.is_fallback)
+        # return self._reward.of(self.settlement, episode.own, episode.is_fallback)
+        # The user log counts every missed trip, also the ones without any offer that never reach the operator log
+        missed = simulation.world.user_log.total_missed_trips
+        new_missed, episode.missed_trips = missed - episode.missed_trips, missed
+        return self._reward.of(self.settlement, episode.own, episode.is_fallback, new_missed)
+    
 
     def info(self, simulation: Simulation, period: Period) -> dict[str, Any]:
         """Return the settlement, the revenues and costs, the unserved trips of the period and the decision counts of the episode."""
@@ -267,6 +275,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             "sent": episode.sent,
             "fallbacks": episode.fallbacks,
             "skipped": episode.skipped,
+            "missed": episode.missed_trips,
         }
 
     @property
@@ -341,3 +350,20 @@ def expected_wait_min(choice: ChargingRequest, option: StationOption) -> float:
         if ahead < 0:
             return 0.0 # at least one plug is free when this vehicle is counted
         return (ahead + 1) / station.capacity * _MEAN_CHARGE_MIN
+
+def station_features(n_stations: int) -> tuple[str, ...]:
+    """Return the station entries in order, block k for the station of action k+1."""
+    return tuple(f"cs{k}_{entry}" for k in range(n_stations) for entry in STATION_ENTRIES)
+
+def features(n_stations: int) -> tuple[str, ...]:
+    """Return the observation entries in order. ``transporting``of ``STATE_FEATURES`` is the share of active trips."""
+    return (
+        *VEHICLE_FEATURES,
+        *station_features(n_stations),
+        *STATE_FEATURES,
+        *FLEET_SOC_FEATURES,
+        *CLOCK_FEATURES,
+        *WEEK_FEATURES,
+        *DEMAND_FEATURES,
+        *ROUND_FEATURES,
+    )
