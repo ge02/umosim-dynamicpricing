@@ -194,7 +194,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     def build_observation(
         self, simulation: Simulation, period: Period, request: DecisionRequest | None
     ) -> NDArray[np.float32]:
-        """Return the vehicle, its candidates, the fleet, the time, the demand and the round. Vehicle and candidate entries are zero at the horizon."""
+        """Return the vehicle, every station, the fleet, the time, the demand and the round. Vehicle and staiton entries are zero at the horizon."""
         now = simulation.sim.time
         vehicles = self.operator.fleet.vehicles
         n_vehicles = len(vehicles)
@@ -213,7 +213,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             "forecast_2h": squash(demand.expected_arrivals(now, now + 120), n_vehicles),
             "sent_this_round": 0.0 if choice is None else squash(choice.sent_this_round, _SENT_SCALE),
         }
-        return np.array([entries[name] for name in FEATURES], dtype=np.float32)
+        return np.array([entries[name] for name in self._features], dtype=np.float32)
 
     def apply_action(
         self, simulation: Simulation, request: DecisionRequest, action: np.int64
@@ -228,15 +228,15 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         Raises
         ------
         ValueError
-            If the action is not in 0 to 3.
+            If the action is not in 0 to ``n_stations``.
         """
         index = int(np.asarray(action).item()) # SB3 gives the action as a numpy scalar or a 0d/1-element array. Turning this into int
 
-        # Check that only valid actions (Discrete(4)) are allowed
-        if not 0 <= index < self._n_stations:
-            msg = f"Expected an action in 0 to 3, got {index}."
+        # Check that only valid actions are allowed
+        if not 0 <= index <= self._n_stations:
+            msg = f"Expected an action in 0 to {self._n_stations}, got {index}."
             raise ValueError(msg)
-        choice = _request(request) # Get the ChargingRequest, it holds the vehicle, all stations sorted nearest first, inboudn counts and number sent this round
+        choice = _request(request) # Get the ChargingRequest, it holds the vehicle, all stations in fixed order, inbound counts and number sent this round
         episode = self._current # Holds the _Episode state of the current episode
         episode.answered = True # Stores that this step has a decision
         episode.is_fallback = False
@@ -244,8 +244,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         if index == KEEP_SERVING:
             episode.kept += 1
             return None
-        # option = candidates(choice)[index - 1]
-        option = choice.options[index - 1]
+        option = choice.options[index - 1] # -1 because aciton 0 is keep serving. Considering only charging options makes the indexes offset by 1.
 
         # TODO: The agent design should not allow for a fallback, agent should learn not to choose unreachable stations.
         if not option.is_reachable:
@@ -296,8 +295,8 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         return self._episode
 
     def _vehicle_entries(self, choice: ChargingRequest | None) -> dict[str, float]:
-        """Return the vehicle and candidate entries, all zero at the horizon."""
-        names = [f"{candidate}_{entry}" for candidate in CANDIDATES for entry in CANDIDATE_ENTRIES]
+        """Return the vehicle and station entries, all zero at the horizon."""
+        names = station_features(self._n_stations)
         if choice is None:
             return dict.fromkeys((*VEHICLE_FEATURES, *names), 0.0)
         lat, lon = h3.cell_to_latlng(choice.vehicle.position.get_region_id())
@@ -307,7 +306,8 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             "lat": min(max((lat - lat_min) / lat_span, 0.0), 1.0),
             "lon": min(max((lon - lon_min) / lon_span, 0.0), 1.0),
         }
-        for name, option in zip(CANDIDATES, candidates(choice), strict=True):
+        for k, option in enumerate(choice.options):
+            name = f"cs{k}"
             station = option.station
             entries[f"{name}_distance"] = squash(option.distance_m, _DISTANCE_SCALE_M)
             entries[f"{name}_reachable"] = float(option.is_reachable)
@@ -317,19 +317,13 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             entries[f"{name}_inbound"] = squash(choice.inbound.get(station.location, 0), _INBOUND_SCALE)
         return entries
 
-
-def candidates(request: ChargingRequest) -> tuple[StationOption, StationOption, StationOption]:
-    """Return the closest, the second closest and the closest station with a free plug, the closest standing in when there is none."""
-    options = request.options
-    closest = options[0]
-    second = options[1] if len(options) > 1 else closest
-    free = next((option for option in options if option.free_plugs > 0), closest)
-    return closest, second, free
-
 # TODO: isn't this skewing the decision making of the agent? Shouldn't it learn by itself to not choose unreachable CSs
 def _nearest_reachable(request: ChargingRequest) -> StationOption | None:
     """Return the nearest station the vehicle can reach, None if there is none."""
-    return next((option for option in request.options if option.is_reachable), None)
+    # return next((option for option in request.options if option.is_reachable), None)
+    reachable = [option for option in request.options if option.is_reachable]
+    # Options come in lcoation order, so min() breaks distance ties by location
+    return min(reachable, key=lambda option: option.distance_m, default=None)
 
 
 def _service_area(vehicles: Sequence[Vehicle]) -> tuple[float, float, float, float]:
