@@ -33,13 +33,23 @@ EPISODE_MIN = 5 * MINUTES_PER_DAY
 REWARD_SCALE = 1 / 100
 """Factor the reward is multiplied with in training, so a step pays in hundreds of euros."""
 
-DEFAULT_MODEL = Path("data/learning/charging_management_dqn.zip")
+DEFAULT_MODEL = Path("data/learning/charging_management_dqn_V5.zip")
 
 
 def train(args: argparse.Namespace) -> DQN:
     """Train a DQN on the project and save it."""
-    reward = FleetObjective(fleet_weight=args.fleet_weight, session_cost=args.session_cost)
-    env = UmosimEnv(args.project, ChargingManagementProblem(reward), horizon_min=EPISODE_MIN)
+    reward = FleetObjective(
+        fleet_weight=args.fleet_weight,
+        session_cost=args.session_cost,
+        waiting_cost_per_min=args.waiting_cost,
+        missed_trip_cost=args.missed_cost,
+
+    )
+    env = UmosimEnv(
+        args.project,
+        ChargingManagementProblem(reward),
+        horizon_min=EPISODE_MIN
+    )
     with TransformReward(env, lambda reward: reward * REWARD_SCALE) as env:
         model = DQN(
             "MlpPolicy",
@@ -74,7 +84,7 @@ def kpis(simulation: Simulation) -> dict[str, float]:
 
 
 def run_dqn(project: Path, model: DQN, seed: int) -> dict[str, float]:
-    """Run one episode with the greedy action of the model."""
+    """Run one episode with the argmax(Q-values) action of the model."""
     env = UmosimEnv(project, ChargingManagementProblem(), horizon_min=EPISODE_MIN)
     try:
         observation, _ = env.reset(seed=seed)
@@ -111,6 +121,8 @@ def main() -> None:
     parser.add_argument("--eval-only", action="store_true", help="load the model from --model instead of training")
     parser.add_argument("--fleet-weight", type=float, default=0.05, help="weight of the fleet profit int he reward (default: 0.05)")
     parser.add_argument("--session-cost", type=float, default=0.0, help="fixed cost of each charging session (default: 0.0)")
+    parser.add_argument("--waiting-cost", type=float, default=0.0, help="cost of each expected vehicle minute queueing at the station (default: 0.0)")
+    parser.add_argument("--missed-cost", type=float, default=0.0, help="cost of each trip no vehicle served (default: 0.0)")
     args = parser.parse_args()
 
     started = time.perf_counter()
