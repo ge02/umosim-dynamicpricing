@@ -44,7 +44,7 @@ class ChargingRequest:
     vehicle : RideHailingVehicle
         Vehicle to decide on.
     options : tuple of StationOption
-        Every charging station, nearest first. ``free_plugs`` already counts the vehicles sent earlier in the round.
+        Every charging station in fixed location order, so index k is always the same station. ``free_plugs`` already counts the vehicles sent earlier in the round.
     inbound : mapping of str to int
         Vehicles driving to charge, per charging station location.
     sent_this_round : int
@@ -76,6 +76,7 @@ class BrokeredChargingManagementOperations(RideHailingGreedyChargingOperations):
         self._broker = deps.sim.decision_broker
         self._inbound: Counter[str] = Counter()
         self._sent_this_round = 0
+        self._waiting_minutes: list[float] = []
         if self._broker is None:
             self.logger.warning("No decision broker attached. %s defaults back to the greedy heuristic and charges by the hourly threshold at the nearest station.", type(self).__name__)
 
@@ -100,7 +101,7 @@ class BrokeredChargingManagementOperations(RideHailingGreedyChargingOperations):
         # Counted now, not when the process starts, so later decisions of the same round see it
         self._inbound[session.charging_station.location] += 1
         self._env.process(self._track_arrival(session))
-        self._env.pricess(self._track_waiting(session))
+        self._env.process(self._track_waiting(session))
         return super()._track_session(session)
 
     def _track_arrival(self, session: ChargingSession) -> Generator[AnyOf, object, None]:
@@ -115,7 +116,7 @@ class BrokeredChargingManagementOperations(RideHailingGreedyChargingOperations):
             self._waiting_minutes.append(session.waiting_time)
 
     def _charging_request(self, vehicle, capacity_to_consider) -> ChargingRequest:  # noqa: ANN001
-        """Return every charging station as seen from the vehicle, nearest first."""
+        """Return every charging station as seen from the vehicle, in fixed location order."""
         region = vehicle.destination.get_region_id()
         options = []
         for station in self._operator.charging_infrastructure.charging_stations:
@@ -126,8 +127,8 @@ class BrokeredChargingManagementOperations(RideHailingGreedyChargingOperations):
                 free_plugs=capacity_to_consider.get(station.location, 0),
                 is_reachable=vehicle.energy_system.has_enough_energy(distance=distance_m, use_buffer=False),
             ))
-        # Ties are broken by location, so seeded runs see the same order
-        options.sort(key=lambda option: (option.distance_m, option.station.location))
+        # Fixed station order, so action k and observation block k always mean the same station
+        options.sort(key=lambda option: option.station.location)
         return ChargingRequest(vehicle, tuple(options), dict(self._inbound), self._sent_this_round)
 
 

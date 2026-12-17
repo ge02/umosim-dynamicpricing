@@ -1,7 +1,7 @@
-"""Charging management problem (V2): decide for one vehicle at a time whether it charges and where.
+"""Charging management problem (V5): decide for one vehicle at a time whether it charges and where.
 
-- Features: the vehicle, its three candidate stations, the fleet, the time, the demand and the round so far.
-- Action: ``Discrete(4)``, keep serving or charge at the closest, the second closest or the closest station with a free plug. One decision, no hierarchical structure yet.
+- Features: the vehicle, every CS in fixed order, the fleet, the time, the demand and the round so far.
+- Action: ``Discreate(1 + n_stations)``, keep serving or charge at station k. The policy is tied to the station layout of the city.
 - Reward: the decision's own reward (driving cost to the station + ``session_cost``) plus the weighted fleet profit of its period.
 The own-reward prices what the one decision causes, so it does not get lost in the profit of the whole fleet.
 
