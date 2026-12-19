@@ -26,10 +26,12 @@ dependencies = [
   "prettytable>=3.18.0",
   "pyarrow>=25.0.0",
   "pydantic>=2.13.4",
+  "rich>=15.0.0",
   "shapely>=2.1.2",
   "simpy>=4.1.2",
   "stable-baselines3>=2.9.2",
   "statsmodels>=0.14.6",
+  "tqdm>=4.70.1",
 ]
 [dependency-groups]
 dev = [
