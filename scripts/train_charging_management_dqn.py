@@ -61,7 +61,7 @@ def train(args: argparse.Namespace) -> DQN:
             seed=args.seed,
             verbose=1,
         )
-        model.learn(total_timesteps=args.timesteps, log_interval=10)
+        model.learn(total_timesteps=args.timesteps, log_interval=10, progress_bar=True)
     args.model.parent.mkdir(parents=True, exist_ok=True)
     model.save(args.model)
     print(f"Saved the model to {args.model}")
@@ -73,11 +73,15 @@ def kpis(simulation: Simulation) -> dict[str, float]:
     operator = simulation.world.operators[0]
     user_log = simulation.world.user_log
     sessions = operator.operations.job_transactions
+    if len(sessions):
+        # Sessions without kWh were aborted (e.g. queue full) or still open at the horizon
+        print(sessions.groupby("charging_station")["kWh_charged"].agg(sent="size", charged="count", kwh="sum"))
     return {
         "profit": operator.ledger.revenue() - sum(operator.ledger.costs_by_type().values()),
         "service_rate": user_log.fulfillment_rate,
         "unserved": user_log.total_missed_trips,
         "sessions": len(sessions),
+        "charged": int(sessions["kWh_charged"].notna().sum()) if  len(sessions) else 0,
         "kwh": float(sessions["kWh_charged"].sum()) if len(sessions) else 0.0,
         "wait_min": float(sessions["waiting_time"].mean()) if len(sessions) else 0.0,
     }

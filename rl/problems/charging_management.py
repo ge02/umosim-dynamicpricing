@@ -71,6 +71,7 @@ _QUEUE_SCALE = 2.0
 _INBOUND_SCALE = 5.0
 _SENT_SCALE = 10.0
 _MEAN_CHARGE_MIN = 30.0
+_LOW_SOC_THRESHOLD = 0.1 # ~25 km range of a Tesla model 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +90,10 @@ class FleetObjective:
         Fixed cost of each charging session. Counters charging more often than needed.
     fallback_penalty : float
         Penalty in case the agent chooses an unreachable CS. Then ``apply_action`` redirects the vehicle to the nearest reachable one.
+    cs_full_penalty : float
+        Penalty of sending a vehicle to a full CS.
+    low_soc_keep_penalty: float
+        Penalty if a vehicle has low SoC but does not charge.
     """
 
     fleet_weight: float = 1.0
@@ -96,12 +101,14 @@ class FleetObjective:
     waiting_cost_per_min: float = 0.0 # cost of a vehicle minute spent queueing at the station, needs to be set in training statement
     missed_trip_cost: float = 0.0 # cost of an unserved trip
     fallback_penalty: float = 10.0 # penalty when the agent chooses an unreachable station
+    cs_full_penalty: float = 100.0 # penalty if vehicle is sent to a full CS
+    low_soc_keep_penalty: float = 1000 # penalty if a vehicle has low SoC but does not charge
 
-    def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool, missed_trips: float) -> float:
-        """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the fallback penalty"""
+    def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool, cs_is_full: bool, missed_trips: float, low_soc_keep: bool) -> float:
+        """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the fallback penalty - the penalty of sending a vehicle to a full CS."""
         cost = sum(settlement.costs_by_type.get(cost_type, 0.0) for cost_type in OPERATING_COSTS)
         fleet_profit = settlement.revenue - cost
-        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0)
+        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0) - (self.cs_full_penalty if cs_is_full else 0.0) - (self.low_soc_keep_penalty if low_soc_keep else 0.0)
 
     def own(self, choice: ChargingRequest, option: StationOption | None) -> float:
         """Return the own reward of the decision, ``option`` None when the vehicle stays in service."""
@@ -123,12 +130,15 @@ class _Episode:
     area: tuple[float, float, float, float]
     answered: bool = False
     is_fallback: bool = False
+    cs_is_full: bool = False
     own: float = 0.0
     kept: int = 0
     sent: int = 0
     fallbacks: int = 0
+    cs_full: int = 0
     skipped: int = 0
     missed_trips: int = 0
+    low_soc_keep: bool = False
 
 
 class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
@@ -240,8 +250,19 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         episode = self._current # Holds the _Episode state of the current episode
         episode.answered = True # Stores that this step has a decision
         episode.is_fallback = False
+        episode.cs_is_full = False
+        episode.low_soc_keep = False
         episode.own = 0.0
+        
         if index == KEEP_SERVING:
+            can_charge = any(
+                option.is_reachable and not _is_full(choice, option)
+                for option in choice.options
+            )
+            episode.low_soc_keep = (
+                choice.vehicle.energy_system.predicted_energy_relative <= _LOW_SOC_THRESHOLD
+                and can_charge
+            )
             episode.kept += 1
             return None
         option = choice.options[index - 1] # -1 because aciton 0 is keep serving. Considering only charging options makes the indexes offset by 1.
@@ -255,6 +276,13 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         if option is None:
             episode.skipped += 1
             return None
+
+        # A vehicle that finds no plug and no queue place is turned away on arrival, so keep it in service instead
+        if _is_full(choice, option):
+            episode.cs_is_full = True
+            episode.cs_full += 1
+            return None
+
         episode.sent += 1
         
         # Priced at the station the vehicle really drives to, the fallback one included
@@ -267,11 +295,11 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         if not episode.answered:
             msg = "compute_reward() needs an answered decision. Call apply_action() first."
             raise RuntimeError(msg)
-        # return self._reward.of(self.settlement, episode.own, episode.is_fallback)
+
         # The user log counts every missed trip, also the ones without any offer that never reach the operator log
         missed = simulation.world.user_log.total_missed_trips
         new_missed, episode.missed_trips = missed - episode.missed_trips, missed
-        return self._reward.of(self.settlement, episode.own, episode.is_fallback, new_missed)
+        return self._reward.of(self.settlement, episode.own, episode.is_fallback, episode.cs_is_full, new_missed, low_soc_keep=episode.low_soc_keep)
     
 
     def info(self, simulation: Simulation, period: Period) -> dict[str, Any]:
@@ -282,6 +310,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             "kept": episode.kept,
             "sent": episode.sent,
             "fallbacks": episode.fallbacks,
+            "cs_full": episode.cs_full,
             "skipped": episode.skipped,
             "missed": episode.missed_trips,
         }
@@ -313,7 +342,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             entries[f"{name}_reachable"] = float(option.is_reachable)
             entries[f"{name}_used"] = min(len(station.plugs.users) / station.capacity, 1.0)
             entries[f"{name}_free"] = min(option.free_plugs / station.capacity, 1.0)
-            entries[f"{name}_queue"] = squash(len(station.plugs.queue), _QUEUE_SCALE)
+            entries[f"{name}_queue"] = min(len(station.plugs.queue) / max(station.queue_size, 1), 1.0)
             entries[f"{name}_inbound"] = squash(choice.inbound.get(station.location, 0), _INBOUND_SCALE)
         return entries
 
@@ -324,6 +353,14 @@ def _nearest_reachable(request: ChargingRequest) -> StationOption | None:
     reachable = [option for option in request.options if option.is_reachable]
     # Options come in lcoation order, so min() breaks distance ties by location
     return min(reachable, key=lambda option: option.distance_m, default=None)
+
+def _is_full(choice: ChargingRequest, option: StationOption) -> bool:
+    """Return wether the vehicle would find no free plug and no queue place, counting the vehicles already driving there."""
+    if option.free_plugs > 0:
+        return False
+    station = option.station
+    waiting = len(station.plugs.queue) + choice.inbound.get(station.location, 0)
+    return waiting >= station.queue_size
 
 
 def _service_area(vehicles: Sequence[Vehicle]) -> tuple[float, float, float, float]:
