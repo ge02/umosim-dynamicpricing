@@ -95,11 +95,15 @@ class FleetObjective:
     low_soc_keep_penalty: float
         Penalty if a vehicle has low SoC but does not charge.
     """
-
+    # fleet profit
     fleet_weight: float = 1.0
     session_cost: float = 0.0
+
+    # cost of ``own`` decision
     waiting_cost_per_min: float = 0.0 # cost of a vehicle minute spent queueing at the station, needs to be set in training statement
     missed_trip_cost: float = 0.0 # cost of an unserved trip
+
+    # penalties
     fallback_penalty: float = 10.0 # penalty when the agent chooses an unreachable station
     cs_full_penalty: float = 100.0 # penalty if vehicle is sent to a full CS
     low_soc_keep_penalty: float = 1000 # penalty if a vehicle has low SoC but does not charge
@@ -108,7 +112,7 @@ class FleetObjective:
         """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the fallback penalty - the penalty of sending a vehicle to a full CS."""
         cost = sum(settlement.costs_by_type.get(cost_type, 0.0) for cost_type in OPERATING_COSTS)
         fleet_profit = settlement.revenue - cost
-        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0) - (self.cs_full_penalty if cs_is_full else 0.0) - (self.low_soc_keep_penalty if low_soc_keep else 0.0)
+        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0) - (self.cs_full_penalty if cs_is_full else 0.0) - self.low_soc_keep_penalty * low_soc_keep 
 
     def own(self, choice: ChargingRequest, option: StationOption | None) -> float:
         """Return the own reward of the decision, ``option`` None when the vehicle stays in service."""
@@ -259,10 +263,14 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
                 option.is_reachable and not _is_full(choice, option)
                 for option in choice.options
             )
-            episode.low_soc_keep = (
-                choice.vehicle.energy_system.predicted_energy_relative <= _LOW_SOC_THRESHOLD
-                and can_charge
-            )
+            # episode.low_soc_keep = (
+            #     choice.vehicle.energy_system.predicted_energy_relative <= _LOW_SOC_THRESHOLD
+            #     and can_charge
+            # )
+            # Grows linearly from 0 at the threshold to 1 at an empty battery, so lower SoC costs more
+            soc = choice.vehicle.energy_system.predicted_energy_relative
+            episode.low_soc_keep = max(_LOW_SOC_THRESHOLD - soc, 0.0) / _LOW_SOC_THRESHOLD if can_charge else 0.0
+
             episode.kept += 1
             return None
         option = choice.options[index - 1] # -1 because aciton 0 is keep serving. Considering only charging options makes the indexes offset by 1.
