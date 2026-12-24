@@ -183,7 +183,7 @@ class ChargingStation(SimulationBase):
 
     def average_price(self, start: float, end: float) -> float:
         """Time-weighted price per kWh for charging between start and end."""
-        return self._charging_infrastructure.average_price(start, end)
+        return self._charging_infrastructure.average_price(self, start, end)
 
     def register_event_subscriber(self, subscriber: _PlugEventSubscriber) -> None:
         """Register a listener for plug-in / plug-out events."""
