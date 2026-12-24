@@ -4,13 +4,31 @@
 - Action: offer the alternatives or defer the request.
 - Reward: ``Profit``, the profit of the period, or ``Surplus``, the surplus of the decision.
 
-The surplus of a decision:
+Each step closes the period since the previous decision point and passes two things to the ``Reward``:
+
+- The settlement of that period, its revenue, costs and profit.
+- The admission the step answered: the nearest alternative, the action and the fleet yield the decision saw.
+
+``Profit`` pays the settlement and ignores the admission.
+Its rewards sum to the profit of the episode after the first decision point.
+A period mostly settles trips admitted earlier, so the profit of a decision arrives late and mixed with others.
+
+``Surplus`` pays the admission and ignores the settlement:
 
 - An offer earns the fare of the nearest alternative minus its distance cost and vehicle time.
 - A deferral costs one waiting minute of the user.
 
-The surplus rewards do not sum to the profit of the episode.
-Evaluate a policy trained on them with the profit reward.
+Vehicle time is priced at the fleet yield, the net fares per vehicle-minute of the last hour.
+The settlements feed the yield whatever the reward, so the profit reaches ``Surplus`` as the price of vehicle time.
+Without a waiting cost, ``Surplus`` rewards offering a ride that earns more than the fleet earns in the same time.
+
+The surplus rewards do not sum to the profit of the episode:
+
+- The allocation can assign another vehicle than the nearest alternative.
+- An offer earns its fare in the reward even if the user does not book it.
+- Neither the vehicle time nor the waiting minute is a cost in the books.
+
+Train on ``Surplus`` for a dense signal of each decision, but evaluate the policy with ``Profit``.
 """
 
 from __future__ import annotations
