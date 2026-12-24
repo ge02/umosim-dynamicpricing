@@ -47,7 +47,9 @@ if TYPE_CHECKING:
     from rl.channel import DecisionRequest
     from rl.problem import Period
     from simulation.infrastructure.charging_stations.charging_station import ChargingStation
+    from simulation.operator.operator import Operator
     from simulation.simulation import Simulation
+    from simulation.world.world import World
     from simulation.vehicle.vehicle import Vehicle
 
 KEEP_SERVING = 0
@@ -88,8 +90,12 @@ class FleetObjective:
         Weight of the fleet profit of the period. Small, so the own reward of the deciison is not lost in it.
     session_cost : float
         Fixed cost of each charging session. Counters charging more often than needed.
-    fallback_penalty : float
-        Penalty in case the agent chooses an unreachable CS. Then ``apply_action`` redirects the vehicle to the nearest reachable one.
+    waiting_cost_per_min : float
+        Cost of waiting (per minute) at a charging hub for charging when all plugs are in use.
+    unreachable_penalty : float
+        Penalty in case the agent chooses an unreachable CS.
+    missed_trip_cost : float
+        Penalty per missed trip.
     cs_full_penalty : float
         Penalty of sending a vehicle to a full CS.
     low_soc_keep_penalty: float
@@ -104,15 +110,15 @@ class FleetObjective:
     missed_trip_cost: float = 0.0 # cost of an unserved trip
 
     # penalties
-    fallback_penalty: float = 10.0 # penalty when the agent chooses an unreachable station
+    unreachable_penalty: float = 100.0 # penalty if the chosen CS is unreachable
     cs_full_penalty: float = 100.0 # penalty if vehicle is sent to a full CS
-    low_soc_keep_penalty: float = 1000 # penalty if a vehicle has low SoC but does not charge
+    low_soc_keep_penalty: float = 1000.0 # penalty if a vehicle has low SoC but does not charge
 
-    def of(self, settlement: SettlementPeriod, own: float, is_fallback: bool, cs_is_full: bool, missed_trips: float, low_soc_keep: bool) -> float:
-        """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the fallback penalty - the penalty of sending a vehicle to a full CS."""
+    def of(self, settlement: SettlementPeriod, own: float, is_unreachable: bool, cs_is_full: bool, missed_trips: float, low_soc_keep: bool) -> float:
+        """Return the own reward of the decision + the weighted fleet profit of the period - the cost of the missed trips - the unreachable CS penalty - the penalty of sending a vehicle to a full CS."""
         cost = sum(settlement.costs_by_type.get(cost_type, 0.0) for cost_type in OPERATING_COSTS)
         fleet_profit = settlement.revenue - cost
-        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.fallback_penalty if is_fallback else 0.0) - (self.cs_full_penalty if cs_is_full else 0.0) - self.low_soc_keep_penalty * low_soc_keep 
+        return own + self.fleet_weight * fleet_profit - self.missed_trip_cost * missed_trips - (self.unreachable_penalty if is_unreachable else 0.0) - (self.cs_full_penalty if cs_is_full else 0.0) - self.low_soc_keep_penalty * low_soc_keep 
 
     def own(self, choice: ChargingRequest, option: StationOption | None) -> float:
         """Return the own reward of the decision, ``option`` None when the vehicle stays in service."""
@@ -127,18 +133,18 @@ class _Episode:
     """
     Per-episode state of a ``ChargingManagementProblem``  rebuilt at episode start, so nothing carries over between episodes.
     
-    It keeps what the problem must remember from one step to the next, e.g. the fallback flag of the current step and the action counters.
+    It keeps what the problem must remember from one step to the next, e.g. the flags for penalties of the current step and the action counters.
     It clears information that should not be carried over to the next episode.
     """
 
     area: tuple[float, float, float, float]
     answered: bool = False
-    is_fallback: bool = False
+    is_unreachable: bool = False
     cs_is_full: bool = False
     own: float = 0.0
     kept: int = 0
     sent: int = 0
-    fallbacks: int = 0
+    unreachable: int = 0
     cs_full: int = 0
     skipped: int = 0
     missed_trips: int = 0
@@ -150,7 +156,6 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     An OperatorProblem that decides for each eligible vehicle whether it charges and where.
 
     The operator must have ``BrokeredChargingManagementOperations`` as its operations.
-    An unreachable choice falls back to the nearest reachable station and pays ``fallback_penalty``.
 
     TODO: checkout Action masking, can forbid the agent to choose unreachable CSs as a charging destination.
 
@@ -178,6 +183,21 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
     def action_space(self) -> Discrete:
         """Return keep serving and one action per charging station."""
         return Discrete(1 + self._n_stations)
+
+    def select_operator(self, world: World) -> Operator:
+        """Pick the one operator with ``BrokeredChargignManagementOperations``, so competing fleets can run the greedy baseline.
+        
+        Raises
+        ------
+        ValueError
+            If no operator or more than one has ``BrokeredChargingManagementOperations``.
+        """
+        brokered = [op for op in world.operators if isinstance(op.operations, BrokeredChargingManagementOperations)]
+        if len(brokered) != 1:
+            msg = f"Expected exactly one operator with BrokeredChargignmanagementOperations, found {len(brokered)}."
+            raise ValueError(msg)
+        return brokered[0]
+
 
     def on_episode_start(self, simulation: Simulation) -> None:
         """Pick the operator, check its operations, then start a fresh episode state.
@@ -253,7 +273,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         choice = _request(request) # Get the ChargingRequest, it holds the vehicle, all stations in fixed order, inbound counts and number sent this round
         episode = self._current # Holds the _Episode state of the current episode
         episode.answered = True # Stores that this step has a decision
-        episode.is_fallback = False
+        episode.is_unreachable = False
         episode.cs_is_full = False
         episode.low_soc_keep = False
         episode.own = 0.0
@@ -275,11 +295,11 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             return None
         option = choice.options[index - 1] # -1 because aciton 0 is keep serving. Considering only charging options makes the indexes offset by 1.
 
-        # TODO: The agent design should not allow for a fallback, agent should learn not to choose unreachable stations.
         if not option.is_reachable:
-            episode.is_fallback = True
-            episode.fallbacks += 1
-            option = _nearest_reachable(choice)
+            episode.is_unreachable = True
+            episode.unreachable += 1
+            episode.skipped += 1
+            return None
 
         if option is None:
             episode.skipped += 1
@@ -293,12 +313,12 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
 
         episode.sent += 1
         
-        # Priced at the station the vehicle really drives to, the fallback one included
+        # Priced at the station the vehicle drives to
         episode.own = self._reward.own(choice, option)
         return option.station
 
     def compute_reward(self, simulation: Simulation, period: Period) -> float:
-        """Return the fleet objective of the period and the step's fallback penalty."""
+        """Return the fleet objective of the period."""
         episode = self._current
         if not episode.answered:
             msg = "compute_reward() needs an answered decision. Call apply_action() first."
@@ -307,7 +327,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
         # The user log counts every missed trip, also the ones without any offer that never reach the operator log
         missed = simulation.world.user_log.total_missed_trips
         new_missed, episode.missed_trips = missed - episode.missed_trips, missed
-        return self._reward.of(self.settlement, episode.own, episode.is_fallback, episode.cs_is_full, new_missed, low_soc_keep=episode.low_soc_keep)
+        return self._reward.of(self.settlement, episode.own, episode.is_unreachable, episode.cs_is_full, new_missed, low_soc_keep=episode.low_soc_keep)
     
 
     def info(self, simulation: Simulation, period: Period) -> dict[str, Any]:
@@ -317,7 +337,7 @@ class ChargingManagementProblem(OperatorProblem[NDArray[np.float32], np.int64]):
             **super().info(simulation, period), # holds the revenue and cost of the settlement
             "kept": episode.kept,
             "sent": episode.sent,
-            "fallbacks": episode.fallbacks,
+            "unreachable": episode.unreachable,
             "cs_full": episode.cs_full,
             "skipped": episode.skipped,
             "missed": episode.missed_trips,
