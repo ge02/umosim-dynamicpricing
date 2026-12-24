@@ -45,6 +45,7 @@ class ChargingInfrastructure:
         "_power_list",
         "_queue_size_list",
         "_sim",
+        "_station_price_history",
         "_tracking",
     )
 
@@ -85,6 +86,12 @@ class ChargingInfrastructure:
             self._broadcast_prices()
         )  # updates charging prices at each hour
 
+        # dynamic charging
+        self._station_price_history: dict[RegionId, list[tuple[float, float]]] = {
+            station.location: [] for station in self._charging_stations
+        }
+        self._sim.env.process(self._broadcast_prices())
+
         self._auction = self._initialize_auction(auction_config)
 
     def _initialize_auction(
@@ -122,14 +129,33 @@ class ChargingInfrastructure:
     def _broadcast_prices(self) -> Generator[Event]:
         """Send the current hour's price per kWh to all stations at every full hour."""
         env = self._sim.env
+
         while True:
-            price = self._charging_price_profile[SimulationTimeConverter.hours(env.now)]
+            # dynamic pricing
+            base_price = self._charging_price_profile[
+                SimulationTimeConverter.hours(env.now)
+            ]
+
             for station in self._charging_stations:
+                if station.capacity <= 0:
+                    raise ValueError(
+                        f"Charging station {station.location} must have positive capacity."
+                    )
+
+                utilization = station.plugs.count / station.capacity
+                price = congestion_aware_pricing(base_price, utilization)
+
                 station.update_price(price)
-            # wait until the next full hour, also if the simulation starts mid-hour
+                self._station_price_history[station.location].append((env.now, price))
+
+
+            # price = self._charging_price_profile[SimulationTimeConverter.hours(env.now)]
+            # for station in self._charging_stations:
+            #     station.update_price(price)
+            # # wait until the next full hour, also if the simulation starts mid-hour
             yield env.timeout(MINUTES_PER_HOUR - env.now % MINUTES_PER_HOUR)
 
-    def average_price(self, start: float, end: float) -> float:
+    def average_price(self, station: ChargingStation, start: float, end: float) -> float:
         """Time-weighted price per kWh for charging between start and end.
 
         A session that from 17.40 to 18.50 pays 20 minutes at the 17.00 price and 50
@@ -148,22 +174,62 @@ class ChargingInfrastructure:
         float
             Average price per kWh for the session.
         """
-        cost = 0.0
         if end < start:
             raise ValueError(
-                f"charging session must not end before it starts (session start: {start}, session end: {end})."
+                f"Charging session must not end before it starts "
+                f"(start: {start}, end: {end})."
+            )
+    
+        if end == start:
+            return 0.0
+
+        history = self._station_price_history[station.location]
+
+        price_at_start: float | None = None
+        for changed_at, price in history:
+            if changed_at > start:
+                break
+            price_at_start = price
+
+        if price_at_start is None:
+            raise ValueError(
+                f"No price recorded for station {station.location} at time {start}."
             )
 
-        if end == start:
-            return cost
+        weighted_price = 0.0
+        cursor = start
+        current_price = price_at_start
 
-        t = start
-        while t < end:
-            hour_end = min(end, (t // MINUTES_PER_HOUR + 1) * MINUTES_PER_HOUR)
-            cost += (hour_end - t) * self._charging_price_profile[
-                SimulationTimeConverter.hours(t)
-            ]
-            t = hour_end
+        for changed_at, price in history:
+            if changed_at <= start:
+                continue
+            if changed_at >= end:
+                break
+
+            weighted_price += (changed_at - cursor) * current_price
+            cursor = changed_at
+            current_price = price
+
+        weighted_price += (end - cursor) * current_price
+        
+        return weighted_price / (end - start)
+        
+        # cost = 0.0
+        # if end < start:
+        #     raise ValueError(
+        #         f"charging session must not end before it starts (session start: {start}, session end: {end})."
+        #     )
+
+        # if end == start:
+        #     return cost
+
+        # t = start
+        # while t < end:
+        #     hour_end = min(end, (t // MINUTES_PER_HOUR + 1) * MINUTES_PER_HOUR)
+        #     cost += (hour_end - t) * self._charging_price_profile[
+        #         SimulationTimeConverter.hours(t)
+        #     ]
+        #     t = hour_end
 
         return cost / (end - start)
 
@@ -184,3 +250,10 @@ class ChargingInfrastructure:
     def get_charging_station_by_location(self, location: RegionId) -> ChargingStation:
         """Return the charging station at the given location."""
         return self._charging_stations_by_location[location]
+
+def congestion_aware_pricing(base_price: float, utilization: float) -> float:
+    if utilization >= 0.90:
+        return base_price * 1.50
+    if utilization <= 0.20:
+        return base_price * 0.80
+    return base_price
